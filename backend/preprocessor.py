@@ -1,5 +1,4 @@
 import hashlib
-import os
 import re
 import stat
 import tempfile
@@ -9,8 +8,8 @@ from typing import List
 
 from fastapi import HTTPException, UploadFile
 
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB cap
-MAX_EXTRACTED_BYTES = 60 * 1024 * 1024  # Zip-bomb guard
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 60 * 1024 * 1024
 
 
 class ConversionError(Exception):
@@ -27,9 +26,7 @@ def sanitize_filename(name: str) -> str:
 
 
 def create_workspace() -> Path:
-    shm = Path("/dev/shm")
-    base_dir = str(shm) if shm.exists() and os.access(shm, os.W_OK) else None
-    return Path(tempfile.mkdtemp(prefix="texforge_", dir=base_dir))
+    return Path(tempfile.mkdtemp(prefix="texforge_"))
 
 
 def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
@@ -105,13 +102,18 @@ def find_main_tex(workdir: Path, requested_main: str | None = None) -> Path:
                 return f
         raise HTTPException(status_code=400, detail=f"Requested main file '{target}' was not found.")
 
-    docclass_re = re.compile(r"^\s*\\documentclass", re.MULTILINE)
+    docclass_re = re.compile(r"^\s*\\documentclass(?:\[[^\]]*\])?\{([^}]+)\}", re.MULTILINE)
+    fallback_candidate = None
+
     for f in tex_files:
         content = f.read_text(encoding="utf-8", errors="ignore")
-        if docclass_re.search(content):
-            return f
+        match = docclass_re.search(content)
+        if match:
+            if match.group(1).strip().lower() != "subfiles":
+                return f
+            fallback_candidate = fallback_candidate or f
 
-    return tex_files[0]
+    return fallback_candidate or tex_files[0]
 
 
 def compute_build_key(
