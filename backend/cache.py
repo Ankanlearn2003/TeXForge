@@ -7,10 +7,11 @@ class CachedArtifact:
     content: bytes
     filename: str
     media_type: str
+    warning: str = ""
 
 
 class BuildCache:
-    def __init__(self, max_items: int = 25, max_item_bytes: int = 15 * 1024 * 1024):
+    def __init__(self, max_items: int = 5, max_item_bytes: int = 5 * 1024 * 1024):
         self.max_items = max_items
         self.max_item_bytes = max_item_bytes
         self._store: OrderedDict[str, CachedArtifact] = OrderedDict()
