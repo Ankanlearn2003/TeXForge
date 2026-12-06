@@ -5,7 +5,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     texlive-latex-recommended \
     texlive-latex-extra \
     texlive-fonts-recommended \
+    texlive-fonts-extra \
     texlive-pictures \
+    texlive-publishers \
+    texlive-plain-generic \
     texlive-xetex \
     texlive-luatex \
     texlive-science \
