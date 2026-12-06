@@ -5,7 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     texlive-latex-recommended \
     texlive-latex-extra \
     texlive-fonts-recommended \
-    texlive-fonts-extra \
+    texlive-pictures \
     texlive-xetex \
     texlive-luatex \
     texlive-science \
@@ -32,4 +32,4 @@ RUN useradd -m runner
 USER runner
 
 EXPOSE 7860
-CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "7860"]
+CMD ["sh", "-c", "uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-7860}"]
