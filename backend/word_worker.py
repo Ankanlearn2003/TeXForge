@@ -8,7 +8,7 @@ from .pdf_worker import CompilerType, compile_to_pdf
 from .preprocessor import ConversionError
 
 
-async def convert_with_pandoc(main_tex: Path, timeout: int = 60) -> Path:
+async def convert_with_pandoc(main_tex: Path, timeout: int = 180) -> Path:
     project_root = main_tex.parent
     out_docx = project_root / f"{main_tex.stem}.docx"
 
@@ -66,7 +66,7 @@ def _pdf_to_docx_sync(pdf_path: Path, docx_path: Path) -> None:
 async def convert_via_pdf_layout(
     main_tex: Path,
     compiler: CompilerType = "pdflatex",
-    timeout: int = 90,
+    timeout: int = 300,
 ) -> tuple[Path, str]:
     pdf_res = await compile_to_pdf(main_tex, compiler=compiler, timeout=timeout)
     out_docx = pdf_res.pdf_path.with_suffix(".docx")
@@ -97,7 +97,7 @@ async def compile_both_bundle(
     main_tex: Path,
     compiler: CompilerType = "pdflatex",
 ) -> tuple[Path, str]:
-    pdf_res = await compile_to_pdf(main_tex, compiler=compiler)
+    pdf_res = await compile_to_pdf(main_tex, compiler=compiler, timeout=300)
 
     try:
         docx_path = await convert_with_pandoc(main_tex)
