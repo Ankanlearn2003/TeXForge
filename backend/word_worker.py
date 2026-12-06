@@ -8,7 +8,7 @@ from .pdf_worker import CompilerType, compile_to_pdf
 from .preprocessor import ConversionError
 
 
-async def convert_with_pandoc(main_tex: Path, timeout: int = 45) -> Path:
+async def convert_with_pandoc(main_tex: Path, timeout: int = 60) -> Path:
     project_root = main_tex.parent
     out_docx = project_root / f"{main_tex.stem}.docx"
 
@@ -20,9 +20,10 @@ async def convert_with_pandoc(main_tex: Path, timeout: int = 45) -> Path:
         f"--resource-path={project_root}",
     ]
 
-    bib_files = sorted(project_root.glob("*.bib"))
+    bib_files = sorted(project_root.rglob("*.bib"))
     if bib_files:
-        cmd.extend([f"--bibliography={bib_files[0].name}", "--citeproc"])
+        rel_bib = bib_files[0].relative_to(project_root).as_posix()
+        cmd.extend([f"--bibliography={rel_bib}", "--citeproc"])
 
     proc = await asyncio.create_subprocess_exec(
         *cmd,
@@ -65,14 +66,14 @@ def _pdf_to_docx_sync(pdf_path: Path, docx_path: Path) -> None:
 async def convert_via_pdf_layout(
     main_tex: Path,
     compiler: CompilerType = "pdflatex",
-    timeout: int = 60,
-) -> Path:
-    pdf_path = await compile_to_pdf(main_tex, compiler=compiler, timeout=timeout)
-    out_docx = pdf_path.with_suffix(".docx")
+    timeout: int = 90,
+) -> tuple[Path, str]:
+    pdf_res = await compile_to_pdf(main_tex, compiler=compiler, timeout=timeout)
+    out_docx = pdf_res.pdf_path.with_suffix(".docx")
 
     try:
         await asyncio.wait_for(
-            asyncio.to_thread(_pdf_to_docx_sync, pdf_path, out_docx),
+            asyncio.to_thread(_pdf_to_docx_sync, pdf_res.pdf_path, out_docx),
             timeout=timeout,
         )
     except asyncio.TimeoutError:
@@ -89,25 +90,24 @@ async def convert_via_pdf_layout(
             log=str(exc),
         )
 
-    return out_docx
+    return out_docx, pdf_res.warning
 
 
 async def compile_both_bundle(
     main_tex: Path,
     compiler: CompilerType = "pdflatex",
-) -> Path:
-    pdf_path = await compile_to_pdf(main_tex, compiler=compiler)
+) -> tuple[Path, str]:
+    pdf_res = await compile_to_pdf(main_tex, compiler=compiler)
 
-    # Prefer Pandoc for editable equations; fall back to layout mode if Pandoc fails
     try:
         docx_path = await convert_with_pandoc(main_tex)
     except ConversionError:
-        docx_path = pdf_path.with_suffix(".docx")
-        await asyncio.to_thread(_pdf_to_docx_sync, pdf_path, docx_path)
+        docx_path = pdf_res.pdf_path.with_suffix(".docx")
+        await asyncio.to_thread(_pdf_to_docx_sync, pdf_res.pdf_path, docx_path)
 
     bundle_path = main_tex.parent / f"{main_tex.stem}_bundle.zip"
     with zipfile.ZipFile(bundle_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.write(pdf_path, arcname=pdf_path.name)
+        zf.write(pdf_res.pdf_path, arcname=pdf_res.pdf_path.name)
         zf.write(docx_path, arcname=docx_path.name)
 
-    return bundle_path
+    return bundle_path, pdf_res.warning
