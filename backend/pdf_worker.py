@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -13,29 +14,38 @@ ENGINE_FLAGS = {
 }
 
 
+@dataclass
+class PdfBuildResult:
+    pdf_path: Path
+    warning: str = ""
+    log: str = ""
+
+
 def extract_latex_error(log_text: str) -> str:
     lines = log_text.splitlines()
     for idx, line in enumerate(lines):
         if line.startswith("!"):
-            snippet = lines[idx : idx + 3]
-            return " | ".join(s.strip() for s in snippet if s.strip())
-    return "LaTeX compilation failed. Review the full log below."
+            snippet = lines[idx : idx + 2]
+            return " | ".join(s.strip() for s in snippet if s.strip())[:350]
+    return "Compiled with LaTeX warnings or non-fatal errors."
 
 
 async def compile_to_pdf(
     main_tex: Path,
     compiler: CompilerType = "pdflatex",
-    timeout: int = 60,
-) -> Path:
+    timeout: int = 90,
+) -> PdfBuildResult:
     project_root = main_tex.parent
     out_pdf = project_root / f"{main_tex.stem}.pdf"
 
     cmd = [
         "latexmk",
         ENGINE_FLAGS[compiler],
+        "-f",
         "-interaction=nonstopmode",
-        "-halt-on-error",
         "-no-shell-escape",
+        "-e",
+        "$max_repeat=3;",
         main_tex.name,
     ]
 
@@ -58,12 +68,14 @@ async def compile_to_pdf(
             status_code=408,
         )
 
-    if proc.returncode != 0 or not out_pdf.exists():
-        combined = stdout.decode("utf-8", "ignore") + "\n" + stderr.decode("utf-8", "ignore")
+    combined = stdout.decode("utf-8", "ignore") + "\n" + stderr.decode("utf-8", "ignore")
+
+    if not out_pdf.exists() or out_pdf.stat().st_size == 0:
         raise ConversionError(
             stage=compiler,
             summary=extract_latex_error(combined),
             log=combined[-6000:],
         )
 
-    return out_pdf
+    warning = extract_latex_error(combined) if proc.returncode != 0 else ""
+    return PdfBuildResult(pdf_path=out_pdf, warning=warning, log=combined[-6000:])
