@@ -36,7 +36,7 @@
         <div id="dropzone" class="border-2 border-dashed border-slate-700 hover:border-indigo-500 rounded-lg p-8 text-center cursor-pointer transition">
           <input id="fileInput" type="file" multiple class="hidden" accept=".zip,.tex,.bib,.cls,.sty,.bst,.png,.jpg,.jpeg,.pdf,.eps" />
           <p class="font-medium">Click to browse or drag & drop project files</p>
-          <p class="text-xs text-slate-400 mt-1">Overleaf .zip or multiple .tex, .bib, .cls, .sty, and image files (max 25 MB)</p>
+          <p class="text-xs text-slate-400 mt-1">Overleaf .zip or multiple .tex, .bib, .cls, .sty, and image files (max 100 MB)</p>
           <ul id="fileList" class="mt-4 text-xs text-indigo-300 space-y-1"></ul>
         </div>
       </div>
@@ -76,6 +76,17 @@ Hello from TeXForge!
         </div>
       </div>
 
+      <!-- Progress Bar -->
+      <div id="progressWrap" class="hidden space-y-1.5">
+        <div class="flex justify-between text-xs text-slate-300">
+          <span id="progressStatus">Uploading...</span>
+          <span id="progressMeta">0%</span>
+        </div>
+        <div class="w-full bg-slate-800 rounded-full h-2 overflow-hidden">
+          <div id="progressBar" class="bg-indigo-500 h-2 rounded-full transition-all duration-200" style="width: 0%"></div>
+        </div>
+      </div>
+
       <button id="submitBtn" type="submit" class="w-full bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 font-medium py-2.5 rounded-lg transition">
         Compile & Convert
       </button>
@@ -84,7 +95,7 @@ Hello from TeXForge!
     <!-- Error Panel -->
     <div id="errorBox" class="hidden bg-red-950/60 border border-red-800 rounded-xl p-5 space-y-2">
       <p id="errorTitle" class="text-sm font-semibold text-red-300"></p>
-      <p id="errorSummary" class="text-xs text-red-200 font-mono"></p>
+      <p id="errorSummary" class="text-xs text-red-200 font-mono break-words"></p>
       <details class="pt-1">
         <summary class="text-xs text-red-300 cursor-pointer hover:underline">Show full compiler log</summary>
         <pre id="errorLog" class="mt-2 text-xs text-red-200 bg-slate-950/80 p-3 rounded-lg overflow-x-auto max-h-72 whitespace-pre-wrap"></pre>
@@ -125,6 +136,10 @@ Hello from TeXForge!
     const rawLatex = document.getElementById("rawLatex");
     const form = document.getElementById("convertForm");
     const submitBtn = document.getElementById("submitBtn");
+    const progressWrap = document.getElementById("progressWrap");
+    const progressStatus = document.getElementById("progressStatus");
+    const progressMeta = document.getElementById("progressMeta");
+    const progressBar = document.getElementById("progressBar");
     const errorBox = document.getElementById("errorBox");
     const errorTitle = document.getElementById("errorTitle");
     const errorSummary = document.getElementById("errorSummary");
@@ -139,7 +154,6 @@ Hello from TeXForge!
 
     let mode = "upload";
     let selectedFiles = [];
-    let activeBlobUrl = null;
 
     function switchMode(nextMode) {
       mode = nextMode;
@@ -157,11 +171,17 @@ Hello from TeXForge!
     tabUpload.addEventListener("click", () => switchMode("upload"));
     tabPaste.addEventListener("click", () => switchMode("paste"));
 
+    function formatSize(bytes) {
+      return bytes >= 1024 * 1024
+        ? `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+        : `${(bytes / 1024).toFixed(1)} KB`;
+    }
+
     function renderFileList() {
       fileList.replaceChildren(
         ...selectedFiles.map(f => {
           const li = document.createElement("li");
-          li.textContent = `${f.name} (${(f.size / 1024).toFixed(1)} KB)`;
+          li.textContent = `${f.name} (${formatSize(f.size)})`;
           return li;
         })
       );
@@ -184,6 +204,37 @@ Hello from TeXForge!
       renderFileList();
     });
 
+    function uploadJob(formData) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/jobs");
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable) {
+            const pct = Math.round((ev.loaded / ev.total) * 100);
+            progressStatus.textContent = pct < 100 ? "Uploading project..." : "Extracting & scanning files...";
+            progressMeta.textContent = `${pct}%`;
+            progressBar.style.width = `${pct}%`;
+          }
+        };
+
+        xhr.onload = () => {
+          let parsed = {};
+          try { parsed = JSON.parse(xhr.responseText); } catch (_) {}
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(parsed);
+          } else {
+            reject(new Error(parsed.detail || `Upload failed (HTTP ${xhr.status}).`));
+          }
+        };
+
+        xhr.onerror = () => reject(new Error("Network error during upload."));
+        xhr.send(formData);
+      });
+    }
+
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const formData = new FormData();
@@ -205,54 +256,75 @@ Hello from TeXForge!
       warningBox.classList.add("hidden");
       resultBox.classList.add("hidden");
       pdfPreview.classList.add("hidden");
+      pdfPreview.src = "";
       cacheBadge.classList.add("hidden");
+
+      progressWrap.classList.remove("hidden");
+      progressStatus.textContent = "Uploading project...";
+      progressMeta.textContent = "0%";
+      progressBar.style.width = "0%";
+
       submitBtn.disabled = true;
-      submitBtn.textContent = "Compiling...";
+      submitBtn.textContent = "Working...";
 
       const started = performance.now();
       try {
-        const res = await fetch("/api/convert", { method: "POST", body: formData });
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({ detail: "Unexpected server error." }));
-          errorTitle.textContent = data.stage ? `Build failed in ${data.stage}` : "Request Error";
-          errorSummary.textContent = data.summary || data.detail || "Unknown error.";
-          errorLog.textContent = data.log || data.detail || "No log returned.";
+        const created = await uploadJob(formData);
+        const jobId = created.job_id;
+
+        let job = created;
+        while (job.status === "queued" || job.status === "running") {
+          const sec = Math.floor((performance.now() - started) / 1000);
+          progressStatus.textContent = job.status === "queued"
+            ? "Queued (waiting for active build)..."
+            : "Compiling LaTeX project...";
+          progressMeta.textContent = `${sec}s`;
+          progressBar.style.width = "100%";
+
+          await sleep(2000);
+          const pollRes = await fetch(`/api/jobs/${jobId}`);
+          if (!pollRes.ok) {
+            const errData = await pollRes.json().catch(() => ({}));
+            throw new Error(errData.detail || `Status check failed (HTTP ${pollRes.status}).`);
+          }
+          job = await pollRes.json();
+        }
+
+        if (job.status === "error") {
+          errorTitle.textContent = job.stage ? `Build failed in ${job.stage}` : "Compilation Error";
+          errorSummary.textContent = job.summary || "Compilation failed.";
+          errorLog.textContent = job.log || "No log returned.";
           errorBox.classList.remove("hidden");
           return;
         }
 
-        const blob = await res.blob();
-        if (activeBlobUrl) URL.revokeObjectURL(activeBlobUrl);
-        activeBlobUrl = URL.createObjectURL(blob);
-
-        const disp = res.headers.get("content-disposition") || "";
-        const match = disp.match(/filename="?([^"]+)"?/);
-        const filename = match ? match[1] : "output";
         const elapsed = ((performance.now() - started) / 1000).toFixed(2);
+        const downloadUrl = `/api/jobs/${jobId}/download`;
+        const inlineUrl = `/api/jobs/${jobId}/download?inline=1`;
 
-        downloadLink.href = activeBlobUrl;
-        downloadLink.download = filename;
-        resultLabel.textContent = `${filename} (${elapsed}s)`;
-        if (res.headers.get("x-cache") === "HIT") cacheBadge.classList.remove("hidden");
+        downloadLink.href = downloadUrl;
+        downloadLink.download = job.filename || "output";
+        resultLabel.textContent = `${job.filename} (${elapsed}s)`;
+        if (job.cache_hit) cacheBadge.classList.remove("hidden");
 
-        const buildWarning = res.headers.get("x-build-warning");
-        if (buildWarning) {
-          warningText.textContent = decodeURIComponent(buildWarning);
+        if (job.warning) {
+          warningText.textContent = job.warning;
           warningBox.classList.remove("hidden");
         }
 
         resultBox.classList.remove("hidden");
 
-        if (blob.type === "application/pdf") {
-          pdfPreview.src = activeBlobUrl;
+        if (job.media_type === "application/pdf") {
+          pdfPreview.src = inlineUrl;
           pdfPreview.classList.remove("hidden");
         }
       } catch (err) {
-        errorTitle.textContent = "Network Error";
+        errorTitle.textContent = "Request Error";
         errorSummary.textContent = err.message;
         errorLog.textContent = err.stack || err.message;
         errorBox.classList.remove("hidden");
       } finally {
+        progressWrap.classList.add("hidden");
         submitBtn.disabled = false;
         submitBtn.textContent = "Compile & Convert";
       }
