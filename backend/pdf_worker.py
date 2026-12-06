@@ -33,7 +33,7 @@ def extract_latex_error(log_text: str) -> str:
 async def compile_to_pdf(
     main_tex: Path,
     compiler: CompilerType = "pdflatex",
-    timeout: int = 90,
+    timeout: int = 300,
 ) -> PdfBuildResult:
     project_root = main_tex.parent
     out_pdf = project_root / f"{main_tex.stem}.pdf"
@@ -64,7 +64,7 @@ async def compile_to_pdf(
         raise ConversionError(
             stage=compiler,
             summary=f"Compilation timed out after {timeout}s.",
-            log="Check for infinite macros or oversized images causing TeX to hang.",
+            log="Check for infinite macros or extremely large uncompressed images causing TeX to hang.",
             status_code=408,
         )
 
