@@ -8,8 +8,8 @@ from typing import List
 
 from fastapi import HTTPException, UploadFile
 
-MAX_UPLOAD_BYTES = 25 * 1024 * 1024
-MAX_EXTRACTED_BYTES = 60 * 1024 * 1024
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024      # 100 MB upload limit
+MAX_EXTRACTED_BYTES = 250 * 1024 * 1024   # 250 MB extracted limit
 
 
 class ConversionError(Exception):
@@ -42,7 +42,7 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
 
                 extracted_total += member.file_size
                 if extracted_total > MAX_EXTRACTED_BYTES:
-                    raise HTTPException(status_code=413, detail="Extracted ZIP size exceeds 60 MB limit.")
+                    raise HTTPException(status_code=413, detail="Extracted ZIP size exceeds 250 MB limit.")
 
                 target = (dest_dir / member.filename).resolve()
                 if not target.is_relative_to(dest_resolved):
@@ -79,7 +79,7 @@ async def prepare_workspace(
             while chunk := await upload.read(1024 * 1024):
                 total_bytes += len(chunk)
                 if total_bytes > MAX_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail="Upload exceeds 25 MB limit.")
+                    raise HTTPException(status_code=413, detail="Upload exceeds 100 MB limit.")
                 out.write(chunk)
 
         if safe_name.lower().endswith(".zip"):
@@ -128,6 +128,8 @@ def compute_build_key(
     for path in sorted(workdir.rglob("*")):
         if path.is_file() and "__MACOSX" not in path.parts:
             hasher.update(path.relative_to(workdir).as_posix().encode())
-            hasher.update(path.read_bytes())
+            with path.open("rb") as fh:
+                while chunk := fh.read(65536):
+                    hasher.update(chunk)
 
     return hasher.hexdigest()
