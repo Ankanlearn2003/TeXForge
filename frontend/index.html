@@ -91,6 +91,12 @@ Hello from TeXForge!
       </details>
     </div>
 
+    <!-- Non-Fatal Warning Panel -->
+    <div id="warningBox" class="hidden bg-amber-950/60 border border-amber-700 rounded-xl p-4 space-y-1">
+      <p class="text-sm font-semibold text-amber-300">Compiled with non-fatal LaTeX warnings</p>
+      <p id="warningText" class="text-xs text-amber-200 font-mono break-words"></p>
+    </div>
+
     <!-- Output Panel -->
     <div id="resultBox" class="hidden bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
@@ -123,6 +129,8 @@ Hello from TeXForge!
     const errorTitle = document.getElementById("errorTitle");
     const errorSummary = document.getElementById("errorSummary");
     const errorLog = document.getElementById("errorLog");
+    const warningBox = document.getElementById("warningBox");
+    const warningText = document.getElementById("warningText");
     const resultBox = document.getElementById("resultBox");
     const resultLabel = document.getElementById("resultLabel");
     const cacheBadge = document.getElementById("cacheBadge");
@@ -150,9 +158,13 @@ Hello from TeXForge!
     tabPaste.addEventListener("click", () => switchMode("paste"));
 
     function renderFileList() {
-      fileList.innerHTML = selectedFiles
-        .map(f => `<li>${f.name} (${(f.size / 1024).toFixed(1)} KB)</li>`)
-        .join("");
+      fileList.replaceChildren(
+        ...selectedFiles.map(f => {
+          const li = document.createElement("li");
+          li.textContent = `${f.name} (${(f.size / 1024).toFixed(1)} KB)`;
+          return li;
+        })
+      );
     }
 
     dropzone.addEventListener("click", () => fileInput.click());
@@ -190,6 +202,7 @@ Hello from TeXForge!
       if (mainFile) formData.append("main_file", mainFile);
 
       errorBox.classList.add("hidden");
+      warningBox.classList.add("hidden");
       resultBox.classList.add("hidden");
       pdfPreview.classList.add("hidden");
       cacheBadge.classList.add("hidden");
@@ -221,6 +234,13 @@ Hello from TeXForge!
         downloadLink.download = filename;
         resultLabel.textContent = `${filename} (${elapsed}s)`;
         if (res.headers.get("x-cache") === "HIT") cacheBadge.classList.remove("hidden");
+
+        const buildWarning = res.headers.get("x-build-warning");
+        if (buildWarning) {
+          warningText.textContent = decodeURIComponent(buildWarning);
+          warningBox.classList.remove("hidden");
+        }
+
         resultBox.classList.remove("hidden");
 
         if (blob.type === "application/pdf") {
