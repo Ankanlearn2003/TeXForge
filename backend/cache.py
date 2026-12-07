@@ -8,6 +8,7 @@ class CachedArtifact:
     filename: str
     media_type: str
     warning: str = ""
+    log: str = ""
 
 
 class BuildCache:
