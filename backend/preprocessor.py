@@ -7,9 +7,12 @@ from pathlib import Path
 from typing import List
 
 from fastapi import HTTPException, UploadFile
+from PIL import Image
 
-MAX_UPLOAD_BYTES = 100 * 1024 * 1024      # 100 MB upload limit
-MAX_EXTRACTED_BYTES = 250 * 1024 * 1024   # 250 MB extracted limit
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024      # 100 MB upload cap
+MAX_EXTRACTED_BYTES = 250 * 1024 * 1024   # 250 MB extracted cap
+IMAGE_MAX_DIM = 2400                      # 300 DPI across an 8-inch page
+IMAGE_MIN_BYTES = 350 * 1024              # Only optimize images > 350 KB
 
 
 class ConversionError(Exception):
@@ -116,14 +119,77 @@ def find_main_tex(workdir: Path, requested_main: str | None = None) -> Path:
     return fallback_candidate or tex_files[0]
 
 
+def detect_compiler(main_tex: Path, requested: str) -> str:
+    if requested != "auto":
+        return requested
+
+    sample = main_tex.read_text(encoding="utf-8", errors="ignore")
+    # Strip commented lines before scanning packages
+    active_lines = "\n".join(
+        line for line in sample.splitlines() if not line.lstrip().startswith("%")
+    )
+
+    if re.search(r"\\usepackage(?:\[[^\]]*\])?\{[^}]*\b(luacode|luatexbase|luamplib)\b", active_lines):
+        return "lualatex"
+    if re.search(r"\\usepackage(?:\[[^\]]*\])?\{[^}]*\b(fontspec|polyglossia|unicode-math|xeCJK)\b", active_lines):
+        return "xelatex"
+    return "pdflatex"
+
+
+def optimize_project_images(workdir: Path) -> int:
+    """Downscale oversized (>2400px) raster images in-place while preserving 300 DPI print quality."""
+    saved_bytes = 0
+    for path in workdir.rglob("*"):
+        if not path.is_file() or "__MACOSX" in path.parts:
+            continue
+        ext = path.suffix.lower()
+        if ext not in {".png", ".jpg", ".jpeg"}:
+            continue
+        orig_size = path.stat().st_size
+        if orig_size < IMAGE_MIN_BYTES:
+            continue
+
+        tmp_out = path.with_name(f".opt_{path.name}")
+        try:
+            with Image.open(path) as img:
+                w, h = img.size
+                resized = False
+                if max(w, h) > IMAGE_MAX_DIM:
+                    img.thumbnail((IMAGE_MAX_DIM, IMAGE_MAX_DIM), Image.Resampling.LANCZOS)
+                    resized = True
+
+                if ext in {".jpg", ".jpeg"}:
+                    if img.mode not in ("RGB", "L"):
+                        img = img.convert("RGB")
+                    img.save(tmp_out, format="JPEG", quality=88, optimize=True)
+                else:
+                    if not resized and orig_size < 1024 * 1024:
+                        continue
+                    img.save(tmp_out, format="PNG", optimize=True, compress_level=6)
+
+            new_size = tmp_out.stat().st_size
+            if 0 < new_size < orig_size:
+                tmp_out.replace(path)
+                saved_bytes += orig_size - new_size
+            else:
+                tmp_out.unlink(missing_ok=True)
+        except Exception:
+            tmp_out.unlink(missing_ok=True)
+
+    return saved_bytes
+
+
 def compute_build_key(
     workdir: Path,
     output_format: str,
     compiler: str,
+    optimize_images: bool,
     main_tex: Path,
 ) -> str:
     hasher = hashlib.sha256()
-    hasher.update(f"{output_format}|{compiler}|{main_tex.relative_to(workdir).as_posix()}".encode())
+    hasher.update(
+        f"{output_format}|{compiler}|{optimize_images}|{main_tex.relative_to(workdir).as_posix()}".encode()
+    )
 
     for path in sorted(workdir.rglob("*")):
         if path.is_file() and "__MACOSX" not in path.parts:
