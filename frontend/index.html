@@ -16,12 +16,11 @@
         </p>
       </div>
       <span class="text-xs px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
-        TeX Live + Pandoc Engine
+        TeX Live + Pandoc v2.0
       </span>
     </header>
 
     <form id="convertForm" class="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5">
-      <!-- Mode Tabs -->
       <div class="flex gap-2 border-b border-slate-800 pb-3">
         <button type="button" id="tabUpload" class="px-4 py-1.5 rounded-lg text-sm font-medium bg-indigo-600 text-white">
           Upload Files / ZIP
@@ -31,17 +30,15 @@
         </button>
       </div>
 
-      <!-- Upload Panel -->
       <div id="uploadPanel">
         <div id="dropzone" class="border-2 border-dashed border-slate-700 hover:border-indigo-500 rounded-lg p-8 text-center cursor-pointer transition">
-          <input id="fileInput" type="file" multiple class="hidden" accept=".zip,.tex,.bib,.cls,.sty,.bst,.png,.jpg,.jpeg,.pdf,.eps" />
+          <input id="fileInput" type="file" multiple class="hidden" accept=".zip,.tex,.bib,.cls,.sty,.bst,.csl,.png,.jpg,.jpeg,.pdf,.eps" />
           <p class="font-medium">Click to browse or drag & drop project files</p>
           <p class="text-xs text-slate-400 mt-1">Overleaf .zip or multiple .tex, .bib, .cls, .sty, and image files (max 100 MB)</p>
           <ul id="fileList" class="mt-4 text-xs text-indigo-300 space-y-1"></ul>
         </div>
       </div>
 
-      <!-- Paste Code Panel -->
       <div id="pastePanel" class="hidden">
         <textarea id="rawLatex" rows="10" placeholder="\documentclass{article}
 \begin{document}
@@ -49,7 +46,6 @@ Hello from TeXForge!
 \end{document}" class="w-full font-mono text-xs bg-slate-950 border border-slate-700 rounded-lg p-3.5 text-slate-100 focus:outline-none focus:border-indigo-500"></textarea>
       </div>
 
-      <!-- Build Controls -->
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div>
           <label class="block text-xs text-slate-400 mb-1">Output Format</label>
@@ -64,7 +60,8 @@ Hello from TeXForge!
         <div>
           <label class="block text-xs text-slate-400 mb-1">LaTeX Compiler</label>
           <select id="compiler" class="w-full bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-sm">
-            <option value="pdflatex">pdfLaTeX (Default)</option>
+            <option value="auto">Auto-detect (Recommended)</option>
+            <option value="pdflatex">pdfLaTeX</option>
             <option value="xelatex">XeLaTeX (Unicode / Fonts)</option>
             <option value="lualatex">LuaLaTeX</option>
           </select>
@@ -76,7 +73,11 @@ Hello from TeXForge!
         </div>
       </div>
 
-      <!-- Progress Bar -->
+      <label class="flex items-center gap-2.5 text-xs text-slate-300 select-none cursor-pointer">
+        <input id="optimizeImages" type="checkbox" checked class="rounded border-slate-600 bg-slate-800 text-indigo-500" />
+        <span>Optimize oversized images to 300 DPI print cap (3x–5x faster on large manuscripts; uncheck for untouched raw pixels)</span>
+      </label>
+
       <div id="progressWrap" class="hidden space-y-1.5">
         <div class="flex justify-between text-xs text-slate-300">
           <span id="progressStatus">Uploading...</span>
@@ -92,7 +93,6 @@ Hello from TeXForge!
       </button>
     </form>
 
-    <!-- Error Panel -->
     <div id="errorBox" class="hidden bg-red-950/60 border border-red-800 rounded-xl p-5 space-y-2">
       <p id="errorTitle" class="text-sm font-semibold text-red-300"></p>
       <p id="errorSummary" class="text-xs text-red-200 font-mono break-words"></p>
@@ -102,17 +102,16 @@ Hello from TeXForge!
       </details>
     </div>
 
-    <!-- Non-Fatal Warning Panel -->
     <div id="warningBox" class="hidden bg-amber-950/60 border border-amber-700 rounded-xl p-4 space-y-1">
       <p class="text-sm font-semibold text-amber-300">Compiled with non-fatal LaTeX warnings</p>
       <p id="warningText" class="text-xs text-amber-200 font-mono break-words"></p>
     </div>
 
-    <!-- Output Panel -->
     <div id="resultBox" class="hidden bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <span id="resultLabel" class="text-sm text-emerald-400 font-medium"></span>
+          <span id="compilerBadge" class="hidden text-xs px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700"></span>
           <span id="cacheBadge" class="hidden text-xs px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800">
             Cached
           </span>
@@ -121,6 +120,12 @@ Hello from TeXForge!
           Download Output
         </a>
       </div>
+
+      <details id="successLogWrap" class="hidden">
+        <summary class="text-xs text-slate-400 cursor-pointer hover:underline">Inspect compiler log</summary>
+        <pre id="successLog" class="mt-2 text-xs text-slate-300 bg-slate-950 p-3 rounded-lg overflow-x-auto max-h-60 whitespace-pre-wrap"></pre>
+      </details>
+
       <iframe id="pdfPreview" class="hidden w-full h-[680px] rounded-lg border border-slate-700 bg-white"></iframe>
     </div>
   </div>
@@ -148,8 +153,11 @@ Hello from TeXForge!
     const warningText = document.getElementById("warningText");
     const resultBox = document.getElementById("resultBox");
     const resultLabel = document.getElementById("resultLabel");
+    const compilerBadge = document.getElementById("compilerBadge");
     const cacheBadge = document.getElementById("cacheBadge");
     const downloadLink = document.getElementById("downloadLink");
+    const successLogWrap = document.getElementById("successLogWrap");
+    const successLog = document.getElementById("successLog");
     const pdfPreview = document.getElementById("pdfPreview");
 
     let mode = "upload";
@@ -249,6 +257,7 @@ Hello from TeXForge!
 
       formData.append("output_format", document.getElementById("outputFormat").value);
       formData.append("compiler", document.getElementById("compiler").value);
+      formData.append("optimize_images", document.getElementById("optimizeImages").checked ? "true" : "false");
       const mainFile = document.getElementById("mainFile").value.trim();
       if (mainFile) formData.append("main_file", mainFile);
 
@@ -258,6 +267,8 @@ Hello from TeXForge!
       pdfPreview.classList.add("hidden");
       pdfPreview.src = "";
       cacheBadge.classList.add("hidden");
+      compilerBadge.classList.add("hidden");
+      successLogWrap.classList.add("hidden");
 
       progressWrap.classList.remove("hidden");
       progressStatus.textContent = "Uploading project...";
@@ -275,9 +286,11 @@ Hello from TeXForge!
         let job = created;
         while (job.status === "queued" || job.status === "running") {
           const sec = Math.floor((performance.now() - started) / 1000);
-          progressStatus.textContent = job.status === "queued"
-            ? "Queued (waiting for active build)..."
-            : "Compiling LaTeX project...";
+          progressStatus.textContent = job.stage_text || (
+            job.status === "queued"
+              ? "Queued (waiting for active build)..."
+              : "Compiling LaTeX project..."
+          );
           progressMeta.textContent = `${sec}s`;
           progressBar.style.width = "100%";
 
@@ -305,11 +318,20 @@ Hello from TeXForge!
         downloadLink.href = downloadUrl;
         downloadLink.download = job.filename || "output";
         resultLabel.textContent = `${job.filename} (${elapsed}s)`;
+
+        if (job.compiler_used) {
+          compilerBadge.textContent = job.compiler_used;
+          compilerBadge.classList.remove("hidden");
+        }
         if (job.cache_hit) cacheBadge.classList.remove("hidden");
 
         if (job.warning) {
           warningText.textContent = job.warning;
           warningBox.classList.remove("hidden");
+        }
+        if (job.log) {
+          successLog.textContent = job.log;
+          successLogWrap.classList.remove("hidden");
         }
 
         resultBox.classList.remove("hidden");
