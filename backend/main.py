@@ -17,7 +17,9 @@ from .preprocessor import (
     ConversionError,
     compute_build_key,
     create_workspace,
+    detect_compiler,
     find_main_tex,
+    optimize_project_images,
     prepare_workspace,
     sanitize_filename,
 )
@@ -31,7 +33,7 @@ OutputFormat = Literal["pdf", "docx_pandoc", "docx_layout", "both"]
 
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 FRONTEND_INDEX = Path(__file__).resolve().parent.parent / "frontend" / "index.html"
-JOB_TTL_SECONDS = 600  # Keep finished outputs on disk for 10 minutes
+JOB_TTL_SECONDS = 600
 
 
 @dataclass
@@ -39,11 +41,14 @@ class JobRecord:
     job_id: str
     status: Literal["queued", "running", "done", "error"]
     workdir: Path | None
+    stage_text: str = "Queued..."
+    compiler_used: str = ""
     output_path: Path | None = None
     cached_artifact: CachedArtifact | None = None
     filename: str = ""
     media_type: str = ""
     warning: str = ""
+    build_log: str = ""
     cache_hit: bool = False
     error_stage: str = ""
     error_summary: str = ""
@@ -84,7 +89,7 @@ async def lifespan(_app: FastAPI):
         task.cancel()
 
 
-app = FastAPI(title="TeXForge", version="1.2.0", lifespan=lifespan)
+app = FastAPI(title="TeXForge", version="2.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -97,41 +102,59 @@ app.add_middleware(
 
 async def _run_job(
     job: JobRecord,
+    workdir: Path,
     main_tex: Path,
     output_format: OutputFormat,
-    compiler: CompilerType,
+    compiler: str,
+    optimize_images: bool,
     cache_key: str,
 ) -> None:
+    def set_stage(msg: str) -> None:
+        job.stage_text = msg
+
     try:
         async with BUILD_SEMAPHORE:
             job.status = "running"
+            job.compiler_used = compiler
+
+            if optimize_images:
+                set_stage("Optimizing oversized figures (300 DPI print cap)...")
+                await asyncio.to_thread(optimize_project_images, workdir)
 
             if output_format == "pdf":
-                pdf_res = await compile_to_pdf(main_tex, compiler=compiler)
+                pdf_res = await compile_to_pdf(
+                    main_tex, compiler=compiler, on_stage=set_stage
+                )
                 out_path = pdf_res.pdf_path
                 warning = pdf_res.warning
+                build_log = pdf_res.log
                 media_type = "application/pdf"
             elif output_format == "docx_pandoc":
-                out_path = await convert_with_pandoc(main_tex)
+                set_stage("Converting LaTeX to editable Word via Pandoc...")
+                out_path, build_log = await convert_with_pandoc(main_tex)
                 warning = ""
                 media_type = DOCX_MIME
             elif output_format == "docx_layout":
-                out_path, warning = await convert_via_pdf_layout(main_tex, compiler=compiler)
+                out_path, warning, build_log = await convert_via_pdf_layout(
+                    main_tex, compiler=compiler, on_stage=set_stage
+                )
                 media_type = DOCX_MIME
             else:
-                out_path, warning = await compile_both_bundle(main_tex, compiler=compiler)
+                out_path, warning, build_log = await compile_both_bundle(
+                    main_tex, compiler=compiler, on_stage=set_stage
+                )
                 media_type = "application/zip"
 
             safe_name = sanitize_filename(out_path.name)
             file_size = out_path.stat().st_size
 
-            # Only hold small outputs (<= 5 MB) in RAM cache; stream larger files from disk
             if file_size <= BUILD_CACHE.max_item_bytes:
                 artifact = CachedArtifact(
                     content=out_path.read_bytes(),
                     filename=safe_name,
                     media_type=media_type,
                     warning=warning,
+                    log=build_log,
                 )
                 BUILD_CACHE.put(cache_key, artifact)
                 job.cached_artifact = artifact
@@ -144,6 +167,8 @@ async def _run_job(
             job.filename = safe_name
             job.media_type = media_type
             job.warning = warning
+            job.build_log = build_log
+            job.stage_text = "Completed"
             job.status = "done"
 
     except ConversionError as err:
@@ -173,7 +198,7 @@ async def serve_ui():
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "service": "TeXForge"}
+    return {"status": "ok", "service": "TeXForge", "version": "2.0.0"}
 
 
 @app.post("/api/jobs")
@@ -181,7 +206,8 @@ async def create_job(
     files: List[UploadFile] | None = File(default=None),
     raw_latex: str | None = Form(default=None),
     output_format: OutputFormat = Form(default="pdf"),
-    compiler: CompilerType = Form(default="pdflatex"),
+    compiler: CompilerType = Form(default="auto"),
+    optimize_images: bool = Form(default=True),
     main_file: str | None = Form(default=None),
 ):
     cleanup_expired_jobs()
@@ -190,8 +216,9 @@ async def create_job(
     try:
         await prepare_workspace(workdir, files, raw_latex)
         main_tex = find_main_tex(workdir, main_file)
+        resolved_compiler = detect_compiler(main_tex, compiler)
         cache_key = await asyncio.to_thread(
-            compute_build_key, workdir, output_format, compiler, main_tex
+            compute_build_key, workdir, output_format, resolved_compiler, optimize_images, main_tex
         )
     except Exception:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -207,10 +234,13 @@ async def create_job(
             job_id=job_id,
             status="done",
             workdir=None,
+            stage_text="Served from cache",
+            compiler_used=resolved_compiler,
             cached_artifact=cached,
             filename=cached.filename,
             media_type=cached.media_type,
             warning=cached.warning,
+            build_log=cached.log,
             cache_hit=True,
             created_at=now,
             finished_at=now,
@@ -221,12 +251,15 @@ async def create_job(
         job_id=job_id,
         status="queued",
         workdir=workdir,
+        compiler_used=resolved_compiler,
         created_at=now,
     )
     JOBS[job_id] = job
-    asyncio.create_task(_run_job(job, main_tex, output_format, compiler, cache_key))
+    asyncio.create_task(
+        _run_job(job, workdir, main_tex, output_format, resolved_compiler, optimize_images, cache_key)
+    )
 
-    return {"job_id": job_id, "status": "queued"}
+    return {"job_id": job_id, "status": "queued", "stage_text": "Queued..."}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -238,9 +271,12 @@ async def get_job_status(job_id: str):
     payload = {
         "job_id": job.job_id,
         "status": job.status,
+        "stage_text": job.stage_text,
+        "compiler_used": job.compiler_used,
         "filename": job.filename,
         "media_type": job.media_type,
         "warning": job.warning,
+        "log": job.build_log,
         "cache_hit": job.cache_hit,
     }
     if job.status == "error":
