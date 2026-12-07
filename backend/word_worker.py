@@ -1,11 +1,10 @@
 import asyncio
+import gc
 import os
 import signal
 import zipfile
 from pathlib import Path
 from typing import Callable
-
-from pdf2docx import Converter
 
 from .pdf_worker import compile_to_pdf
 from .preprocessor import ConversionError
@@ -76,11 +75,14 @@ async def convert_with_pandoc(main_tex: Path, timeout: int = 180) -> tuple[Path,
 
 
 def _pdf_to_docx_sync(pdf_path: Path, docx_path: Path) -> None:
+    from pdf2docx import Converter
+
     cv = Converter(str(pdf_path))
     try:
         cv.convert(str(docx_path))
     finally:
         cv.close()
+        gc.collect()
 
 
 async def convert_via_pdf_layout(
