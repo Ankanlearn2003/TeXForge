@@ -1,18 +1,19 @@
 import hashlib
 import re
 import stat
+import subprocess
+import sys
 import tempfile
 import zipfile
 from pathlib import Path
 from typing import List
 
 from fastapi import HTTPException, UploadFile
-from PIL import Image
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024      # 100 MB upload cap
 MAX_EXTRACTED_BYTES = 250 * 1024 * 1024   # 250 MB extracted cap
-IMAGE_MAX_DIM = 2400                      # 300 DPI across an 8-inch page
-IMAGE_MIN_BYTES = 350 * 1024              # Only optimize images > 350 KB
+IMAGE_MAX_DIM = 1800                      # Low-RAM print-safe cap
+IMAGE_MIN_BYTES = 250 * 1024              # Only optimize images > 250 KB
 
 
 class ConversionError(Exception):
@@ -92,8 +93,11 @@ async def prepare_workspace(
 
 def find_main_tex(workdir: Path, requested_main: str | None = None) -> Path:
     tex_files = sorted(
-        f for f in workdir.rglob("*.tex")
-        if "__MACOSX" not in f.parts and not f.name.startswith("._")
+        (
+            f for f in workdir.rglob("*.tex")
+            if "__MACOSX" not in f.parts and not f.name.startswith("._")
+        ),
+        key=lambda f: (len(f.relative_to(workdir).parts), f.name.lower() != "main.tex", f.as_posix()),
     )
     if not tex_files:
         raise HTTPException(status_code=400, detail="No .tex files found in the uploaded project.")
@@ -106,17 +110,18 @@ def find_main_tex(workdir: Path, requested_main: str | None = None) -> Path:
         raise HTTPException(status_code=400, detail=f"Requested main file '{target}' was not found.")
 
     docclass_re = re.compile(r"^\s*\\documentclass(?:\[[^\]]*\])?\{([^}]+)\}", re.MULTILINE)
-    fallback_candidate = None
+    secondary_candidate = None
 
     for f in tex_files:
         content = f.read_text(encoding="utf-8", errors="ignore")
         match = docclass_re.search(content)
         if match:
-            if match.group(1).strip().lower() != "subfiles":
+            cls_name = match.group(1).strip().lower()
+            if cls_name not in {"subfiles", "standalone"}:
                 return f
-            fallback_candidate = fallback_candidate or f
+            secondary_candidate = secondary_candidate or f
 
-    return fallback_candidate or tex_files[0]
+    return secondary_candidate or tex_files[0]
 
 
 def detect_compiler(main_tex: Path, requested: str) -> str:
@@ -124,7 +129,6 @@ def detect_compiler(main_tex: Path, requested: str) -> str:
         return requested
 
     sample = main_tex.read_text(encoding="utf-8", errors="ignore")
-    # Strip commented lines before scanning packages
     active_lines = "\n".join(
         line for line in sample.splitlines() if not line.lstrip().startswith("%")
     )
@@ -136,8 +140,9 @@ def detect_compiler(main_tex: Path, requested: str) -> str:
     return "pdflatex"
 
 
-def optimize_project_images(workdir: Path) -> int:
-    """Downscale oversized (>2400px) raster images in-place while preserving 300 DPI print quality."""
+def _optimize_images_in_process(workdir: Path) -> int:
+    from PIL import Image
+
     saved_bytes = 0
     for path in workdir.rglob("*"):
         if not path.is_file() or "__MACOSX" in path.parts:
@@ -161,9 +166,9 @@ def optimize_project_images(workdir: Path) -> int:
                 if ext in {".jpg", ".jpeg"}:
                     if img.mode not in ("RGB", "L"):
                         img = img.convert("RGB")
-                    img.save(tmp_out, format="JPEG", quality=88, optimize=True)
+                    img.save(tmp_out, format="JPEG", quality=85, optimize=True)
                 else:
-                    if not resized and orig_size < 1024 * 1024:
+                    if not resized and orig_size < 750 * 1024:
                         continue
                     img.save(tmp_out, format="PNG", optimize=True, compress_level=6)
 
@@ -177,6 +182,16 @@ def optimize_project_images(workdir: Path) -> int:
             tmp_out.unlink(missing_ok=True)
 
     return saved_bytes
+
+
+def optimize_project_images(workdir: Path) -> int:
+    """Run Pillow in a short-lived subprocess so 100% of RAM is freed before pdflatex runs."""
+    subprocess.run(
+        [sys.executable, "-m", "backend.preprocessor", "--optimize", str(workdir)],
+        check=False,
+        timeout=180,
+    )
+    return 0
 
 
 def compute_build_key(
@@ -199,3 +214,8 @@ def compute_build_key(
                     hasher.update(chunk)
 
     return hasher.hexdigest()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--optimize":
+        _optimize_images_in_process(Path(sys.argv[2]))
