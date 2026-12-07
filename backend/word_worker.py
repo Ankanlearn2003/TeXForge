@@ -1,41 +1,61 @@
 import asyncio
+import os
+import signal
 import zipfile
 from pathlib import Path
+from typing import Callable
 
 from pdf2docx import Converter
 
-from .pdf_worker import CompilerType, compile_to_pdf
+from .pdf_worker import compile_to_pdf
 from .preprocessor import ConversionError
 
 
-async def convert_with_pandoc(main_tex: Path, timeout: int = 180) -> Path:
+def _collect_resource_paths(project_root: Path) -> str:
+    dirs = [str(project_root)]
+    for path in sorted(project_root.rglob("*")):
+        if path.is_dir() and "__MACOSX" not in path.parts:
+            dirs.append(str(path))
+    return os.pathsep.join(dirs)
+
+
+async def convert_with_pandoc(main_tex: Path, timeout: int = 180) -> tuple[Path, str]:
     project_root = main_tex.parent
     out_docx = project_root / f"{main_tex.stem}.docx"
 
     cmd = [
         "pandoc",
         main_tex.name,
+        "--standalone",
         "-o",
         out_docx.name,
-        f"--resource-path={project_root}",
+        f"--resource-path={_collect_resource_paths(project_root)}",
     ]
 
     bib_files = sorted(project_root.rglob("*.bib"))
     if bib_files:
         rel_bib = bib_files[0].relative_to(project_root).as_posix()
         cmd.extend([f"--bibliography={rel_bib}", "--citeproc"])
+        csl_files = sorted(project_root.rglob("*.csl"))
+        if csl_files:
+            rel_csl = csl_files[0].relative_to(project_root).as_posix()
+            cmd.append(f"--csl={rel_csl}")
 
     proc = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=str(project_root),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        start_new_session=True,
     )
 
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
-        proc.kill()
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         await proc.wait()
         raise ConversionError(
             stage="pandoc",
@@ -44,15 +64,15 @@ async def convert_with_pandoc(main_tex: Path, timeout: int = 180) -> Path:
             status_code=408,
         )
 
+    combined = stdout.decode("utf-8", "ignore") + "\n" + stderr.decode("utf-8", "ignore")
     if proc.returncode != 0 or not out_docx.exists():
-        combined = stdout.decode("utf-8", "ignore") + "\n" + stderr.decode("utf-8", "ignore")
         raise ConversionError(
             stage="pandoc",
             summary="Pandoc could not parse custom LaTeX macros. Try 'Word — Exact Layout' mode.",
-            log=combined[-6000:],
+            log=combined[-8000:],
         )
 
-    return out_docx
+    return out_docx, combined[-8000:]
 
 
 def _pdf_to_docx_sync(pdf_path: Path, docx_path: Path) -> None:
@@ -65,16 +85,22 @@ def _pdf_to_docx_sync(pdf_path: Path, docx_path: Path) -> None:
 
 async def convert_via_pdf_layout(
     main_tex: Path,
-    compiler: CompilerType = "pdflatex",
-    timeout: int = 300,
-) -> tuple[Path, str]:
-    pdf_res = await compile_to_pdf(main_tex, compiler=compiler, timeout=timeout)
+    compiler: str = "pdflatex",
+    timeout: int = 600,
+    on_stage: Callable[[str], None] | None = None,
+) -> tuple[Path, str, str]:
+    pdf_res = await compile_to_pdf(
+        main_tex, compiler=compiler, timeout=timeout, on_stage=on_stage
+    )
     out_docx = pdf_res.pdf_path.with_suffix(".docx")
+
+    if on_stage:
+        on_stage("Converting rendered PDF pages to Word layout...")
 
     try:
         await asyncio.wait_for(
             asyncio.to_thread(_pdf_to_docx_sync, pdf_res.pdf_path, out_docx),
-            timeout=timeout,
+            timeout=300,
         )
     except asyncio.TimeoutError:
         raise ConversionError(
@@ -90,18 +116,26 @@ async def convert_via_pdf_layout(
             log=str(exc),
         )
 
-    return out_docx, pdf_res.warning
+    return out_docx, pdf_res.warning, pdf_res.log
 
 
 async def compile_both_bundle(
     main_tex: Path,
-    compiler: CompilerType = "pdflatex",
-) -> tuple[Path, str]:
-    pdf_res = await compile_to_pdf(main_tex, compiler=compiler, timeout=300)
+    compiler: str = "pdflatex",
+    on_stage: Callable[[str], None] | None = None,
+) -> tuple[Path, str, str]:
+    pdf_res = await compile_to_pdf(
+        main_tex, compiler=compiler, timeout=600, on_stage=on_stage
+    )
+
+    if on_stage:
+        on_stage("Generating companion Word document...")
 
     try:
-        docx_path = await convert_with_pandoc(main_tex)
+        docx_path, _ = await convert_with_pandoc(main_tex)
     except ConversionError:
+        if on_stage:
+            on_stage("Pandoc skipped custom macros — falling back to Exact Layout Word...")
         docx_path = pdf_res.pdf_path.with_suffix(".docx")
         await asyncio.to_thread(_pdf_to_docx_sync, pdf_res.pdf_path, docx_path)
 
@@ -110,4 +144,4 @@ async def compile_both_bundle(
         zf.write(pdf_res.pdf_path, arcname=pdf_res.pdf_path.name)
         zf.write(docx_path, arcname=docx_path.name)
 
-    return bundle_path, pdf_res.warning
+    return bundle_path, pdf_res.warning, pdf_res.log
